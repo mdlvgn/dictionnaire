@@ -1,5 +1,7 @@
 streamlit>=1.40
-pandas
+pandas>=2.0
 openpyxl
 filelock
 edge-tts
+requests
+tzdata
