@@ -1,4 +1,8 @@
 import asyncio
+import base64
+import requests
+from zoneinfo import ZoneInfo
+from urllib.parse import quote
 import random
 import unicodedata
 from concurrent.futures import ThreadPoolExecutor
@@ -29,68 +33,144 @@ def normaliser(s):
 def colonnes_joueur(joueur):
     return [f'{joueur} - {s}' for s in ('Je savais', 'J’ai appris', 'Date et heure')]
 
-def sauvegarder(wb):
-    tmp = FICHIER.with_suffix('.tmp.xlsx')
+def configuration():
     try:
-        wb.save(tmp)
-        tmp.replace(FICHIER)
-    finally:
-        tmp.unlink(missing_ok=True)
+        token = st.secrets.get('GITHUB_TOKEN', '')
+    except FileNotFoundError:
+        token = ''
+    if not token:
+        if st.secrets is not None:
+            try:
+                if st.secrets.get('GITHUB_REPO'):
+                    raise ValueError('GITHUB_TOKEN manquant dans les secrets.')
+            except FileNotFoundError:
+                pass
+        if str(FICHIER).startswith('/mount/src/'):
+            raise ValueError('Configurez GITHUB_TOKEN dans les secrets Streamlit Cloud.')
+        return None
+    repo = st.secrets.get('GITHUB_REPO', 'mdlvgn/dictionnaire')
+    branche = st.secrets.get('GITHUB_BRANCH', 'main')
+    fichier = st.secrets.get('GITHUB_FILE', 'dictionnaire.xlsx')
+    url = f'https://api.github.com/repos/{repo}/contents/{quote(fichier, safe="/")}'
+    return url, branche, {'Authorization': f'Bearer {token}', 'Accept': 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28'}
 
-@st.cache_data(show_spinner=False)
+
+def lire_source():
+    cfg = configuration()
+    if cfg is None:
+        return FICHIER.read_bytes(), None
+    url, branche, headers = cfg
+    rep = requests.get(url, headers=headers, params={'ref': branche}, timeout=90)
+    rep.raise_for_status()
+    meta = rep.json()
+    if meta.get('encoding') == 'base64':
+        contenu = base64.b64decode(meta['content'])
+    else:
+        # Le SHA identifie exactement la version téléchargée.
+        blob = requests.get(meta['git_url'], headers={**headers, 'Accept': 'application/vnd.github.raw+json'}, timeout=120)
+        blob.raise_for_status()
+        contenu = blob.content
+    return contenu, meta['sha']
+
+
+class Conflit(Exception):
+    pass
+
+
+def sauvegarder(wb, sha):
+    cfg = configuration()
+    if cfg is None:
+        tmp = FICHIER.with_suffix('.tmp.xlsx')
+        try:
+            wb.save(tmp)
+            tmp.replace(FICHIER)
+        finally:
+            tmp.unlink(missing_ok=True)
+        return
+    url, branche, headers = cfg
+    buffer = BytesIO()
+    wb.save(buffer)
+    rep = requests.put(url, headers=headers, json={
+        'message': 'Enregistrer la progression du dictionnaire',
+        'content': base64.b64encode(buffer.getvalue()).decode('ascii'),
+        'sha': sha, 'branch': branche}, timeout=180)
+    if rep.status_code in (409, 422):
+        _, actuel = lire_source()
+        if actuel != sha:
+            raise Conflit('Le fichier a été modifié simultanément.')
+    rep.raise_for_status()
+
+
+@st.cache_data(show_spinner=False, ttl=20, max_entries=4)
 def charger(version):
-    df = pd.read_excel(FICHIER, sheet_name='Dictionnaire', dtype=str).fillna('')
+    contenu, _ = lire_source()
+    df = pd.read_excel(BytesIO(contenu), sheet_name='Dictionnaire', dtype=str).fillna('')
     df.columns = [str(c).replace("'", '’') for c in df.columns]
     df['_norm'] = df['Mot'].map(normaliser)
     return df[df['_norm'].ne('')]
 
+
+def assurer_colonnes(ws):
+    cols = {str(c.value).replace("'", '’'): c.column for c in ws[1]}
+    modifie = False
+    for joueur in JOUEURS:
+        for titre in colonnes_joueur(joueur):
+            if titre not in cols:
+                ancien = titre.replace('Date et heure', 'Date')
+                numero = cols[ancien] if titre.endswith('Date et heure') and ancien in cols else ws.max_column + 1
+                ws.cell(1, numero, titre)
+                cols[titre] = numero
+                modifie = True
+    if modifie:
+        ws.auto_filter.ref = ws.dimensions
+    return cols, modifie
+
+
+def modifier_excel(action):
+    with FileLock(str(FICHIER)+'.lock', timeout=60):
+        for tentative in range(5):
+            contenu, sha = lire_source()
+            wb = load_workbook(BytesIO(contenu))
+            try:
+                ws = wb['Dictionnaire']
+                cols, modifie = assurer_colonnes(ws)
+                changement = action(ws, cols)
+                if modifie or changement:
+                    sauvegarder(wb, sha)
+                charger.clear()
+                return
+            except Conflit:
+                if tentative == 4:
+                    raise
+            finally:
+                wb.close()
+
+
 def ajouter_colonnes():
-    with FileLock(str(FICHIER)+'.lock', timeout=30):
-        wb = load_workbook(FICHIER)
-        try:
-            ws = wb['Dictionnaire']
-            cols = {str(c.value).replace("'", '’'):c.column for c in ws[1]}
-            modifie = False
-            for joueur in JOUEURS:
-                for titre in colonnes_joueur(joueur):
-                    if titre not in cols:
-                        if titre.endswith('Date et heure') and titre.replace('Date et heure','Date') in cols:
-                            ws.cell(1,cols[titre.replace('Date et heure','Date')]).value = titre
-                        else:
-                            ws.cell(1,ws.max_column+1,titre)
-                        modifie = True
-            if modifie:
-                ws.auto_filter.ref = ws.dimensions
-                sauvegarder(wb)
-        finally:
-            wb.close()
+    modifier_excel(lambda ws, cols: False)
+
 
 def repondre(idx, mot, joueur, statut):
     try:
-        with FileLock(str(FICHIER)+'.lock', timeout=30):
-            wb = load_workbook(FICHIER)
-            try:
-                ws = wb['Dictionnaire']
-                cols = {str(c.value).replace("'", '’'):c.column for c in ws[1]}
-                r = int(idx)+2
-                if str(ws.cell(r,cols['Mot']).value) != str(mot):
-                    raise ValueError('Le dictionnaire a changé. Rechargez la page.')
-                a,b,d = colonnes_joueur(joueur)
-                ws.cell(r,cols[a]).value = '✓' if statut == 'savais' else None
-                ws.cell(r,cols[b]).value = '✓' if statut == 'appris' else None
-                cellule = ws.cell(r,cols[d])
-                cellule.value = datetime.now().replace(microsecond=0)
-                cellule.number_format = 'dd/mm/yyyy hh:mm:ss'
-                sauvegarder(wb)
-            finally:
-                wb.close()
+        def action(ws, cols):
+            r = int(idx)+2
+            if str(ws.cell(r,cols['Mot']).value) != str(mot):
+                raise ValueError('Le dictionnaire a changé. Rechargez la page.')
+            a,b,d = colonnes_joueur(joueur)
+            ws.cell(r,cols[a]).value = '✓' if statut == 'savais' else None
+            ws.cell(r,cols[b]).value = '✓' if statut == 'appris' else None
+            cellule = ws.cell(r,cols[d])
+            cellule.value = datetime.now(ZoneInfo('Europe/Malta')).replace(tzinfo=None, microsecond=0)
+            cellule.number_format = 'dd/mm/yyyy hh:mm:ss'
+            return True
+        modifier_excel(action)
         st.session_state.recherche = ''
         st.session_state.courant = None
         st.session_state.pop('audio',None)
-        st.session_state.message = f'Réponse enregistrée : {mot}'
+        st.session_state.message = f'Réponse enregistrée dans Excel : {mot}'
         st.session_state[f'historique_page_{joueur}'] = 0
     except Exception as e:
-        st.session_state.erreur = f'Enregistrement impossible. Fermez Excel puis réessayez. ({e})'
+        st.session_state.erreur = f'Enregistrement Excel impossible : {e}'
 
 async def generer_audio(texte, voice, rate, pitch):
     buffer = BytesIO()
@@ -104,13 +184,13 @@ def generer_audio_sync(texte, voice, rate, pitch):
     with ThreadPoolExecutor(max_workers=1) as pool:
         return pool.submit(lambda: asyncio.run(generer_audio(texte,voice,rate,pitch))).result()
 
-if not FICHIER.exists():
-    st.error('Placez dictionnaire.xlsx à côté de app.py.'); st.stop()
 try:
-    df = charger(FICHIER.stat().st_mtime_ns)
+    cfg = configuration()
+    version = 'github' if cfg else FICHIER.stat().st_mtime_ns
+    df = charger(version)
     if any(c not in df.columns for j in JOUEURS for c in colonnes_joueur(j)):
         ajouter_colonnes()
-        df = charger(FICHIER.stat().st_mtime_ns)
+        df = charger('github' if cfg else FICHIER.stat().st_mtime_ns)
 except Exception as e:
     st.error(f'Impossible de lire ou mettre à jour Excel : {e}'); st.stop()
 
@@ -132,11 +212,11 @@ st.progress(float(vus.mean()) if len(df) else 0., text=f'{vus.sum()} / {len(df)}
 if 'message' in st.session_state: st.success(st.session_state.pop('message'))
 if 'erreur' in st.session_state: st.error(st.session_state.pop('erreur'))
 def afficher_historique():
-    with st.expander(f'📚 Mon historique ({int(vus.sum())} mots étudiés)'):
-        historique = df.loc[vus, ['Mot', 'Catégorie', 'Définition', d]].copy()
+    with st.expander(f'📚 Mes derniers mots appris ({int(appris.sum())} mots appris)'):
+        historique = df.loc[appris, ['Mot', 'Catégorie', 'Définition', d]].copy()
         historique['Statut'] = savais.loc[historique.index].map({True: '✅ Je savais', False: '💡 J’ai appris'})
         if historique.empty:
-            st.info('Aucun mot étudié pour le moment.')
+            st.info('Aucun mot appris pour le moment.')
             return
         historique['_date'] = pd.to_datetime(historique[d], format='mixed', dayfirst=True, errors='coerce')
         historique = historique.sort_values('_date', ascending=False, kind='stable', na_position='last')
@@ -148,12 +228,12 @@ def afficher_historique():
         st.session_state[cle] = numero
         extrait = historique.iloc[numero * taille:(numero + 1) * taille].copy()
         extrait['Date et heure'] = extrait['_date'].dt.strftime('%d/%m/%Y %H:%M:%S').fillna('')
-        st.dataframe(extrait[['Mot', 'Catégorie', 'Statut', 'Date et heure']], hide_index=True, use_container_width=True)
+        st.dataframe(extrait[['Mot', 'Catégorie', 'Définition', 'Date et heure']], hide_index=True, use_container_width=True)
         precedent, info, suivant = st.columns([1, 2, 1])
         def changer_page(delta):
             st.session_state[cle] = numero + delta
         precedent.button('← Page précédente', key=f'hist_prec_{joueur}', disabled=numero == 0, on_click=changer_page, args=(-1,), use_container_width=True)
-        info.caption(f'Page {numero + 1} / {pages} — {total} mots étudiés')
+        info.caption(f'Page {numero + 1} / {pages} — {total} mots appris')
         suivant.button('Page suivante →', key=f'hist_suiv_{joueur}', disabled=numero >= pages - 1, on_click=changer_page, args=(1,), use_container_width=True)
 
 q = normaliser(st.text_input('🔍 Rechercher un mot',key='recherche',placeholder='Ex. pèlerinage'))
