@@ -13,7 +13,7 @@ from filelock import FileLock
 
 st.set_page_config(page_title='Mon dictionnaire', page_icon='📖', layout='wide')
 FICHIER = Path(__file__).resolve().parent / 'dictionnaire.xlsx'
-JOUEURS = ['Marlène', 'Marie-Line', 'Martin', 'Florence']
+JOUEURS = ['Marlène', 'Marie-Line', 'Martin', 'Florence','Laura']
 VOICES = {
     'Vivienne (femme)': ('fr-FR-VivienneMultilingualNeural', '+0%', '+0Hz'),
     'Rémy (homme)': ('fr-FR-RemyMultilingualNeural', '+0%', '+0Hz'),
