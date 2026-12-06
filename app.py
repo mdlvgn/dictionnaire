@@ -212,11 +212,11 @@ st.progress(float(vus.mean()) if len(df) else 0., text=f'{vus.sum()} / {len(df)}
 if 'message' in st.session_state: st.success(st.session_state.pop('message'))
 if 'erreur' in st.session_state: st.error(st.session_state.pop('erreur'))
 def afficher_historique():
-    with st.expander(f'📚 Mes derniers mots appris ({int(appris.sum())} mots appris)'):
-        historique = df.loc[appris, ['Mot', 'Catégorie', 'Définition', d]].copy()
+    with st.expander(f'📚 Mes derniers mots ({int(vus.sum())} mots étudiés)'):
+        historique = df.loc[vus, ['Mot', 'Catégorie', 'Définition', d]].copy()
         historique['Statut'] = savais.loc[historique.index].map({True: '✅ Je savais', False: '💡 J’ai appris'})
         if historique.empty:
-            st.info('Aucun mot appris pour le moment.')
+            st.info('Aucun mot étudié pour le moment.')
             return
         historique['_date'] = pd.to_datetime(historique[d], format='mixed', dayfirst=True, errors='coerce')
         historique = historique.sort_values('_date', ascending=False, kind='stable', na_position='last')
@@ -228,12 +228,30 @@ def afficher_historique():
         st.session_state[cle] = numero
         extrait = historique.iloc[numero * taille:(numero + 1) * taille].copy()
         extrait['Date et heure'] = extrait['_date'].dt.strftime('%d/%m/%Y %H:%M:%S').fillna('')
-        st.dataframe(extrait[['Mot', 'Catégorie', 'Définition', 'Date et heure']], hide_index=True, use_container_width=True)
+        tableau = extrait[['Mot', 'Catégorie', 'Définition', 'Statut', 'Date et heure']].fillna('')
+        html = tableau.to_html(index=False, escape=True, classes='historique-mots', border=0)
+        st.markdown("""
+<style>
+.historique-mots { width: 100%; table-layout: fixed; border-collapse: collapse; }
+.historique-mots th, .historique-mots td {
+    white-space: normal !important;
+    overflow-wrap: anywhere;
+    vertical-align: top;
+    text-align: left;
+    padding: 8px;
+}
+.historique-mots th:nth-child(1) { width: 15%; }
+.historique-mots th:nth-child(2) { width: 12%; }
+.historique-mots th:nth-child(3) { width: 43%; }
+.historique-mots th:nth-child(4) { width: 15%; }
+.historique-mots th:nth-child(5) { width: 15%; }
+</style>
+""" + html, unsafe_allow_html=True)
         precedent, info, suivant = st.columns([1, 2, 1])
         def changer_page(delta):
             st.session_state[cle] = numero + delta
         precedent.button('← Page précédente', key=f'hist_prec_{joueur}', disabled=numero == 0, on_click=changer_page, args=(-1,), use_container_width=True)
-        info.caption(f'Page {numero + 1} / {pages} — {total} mots appris')
+        info.caption(f'Page {numero + 1} / {pages} — {total} mots étudiés')
         suivant.button('Page suivante →', key=f'hist_suiv_{joueur}', disabled=numero >= pages - 1, on_click=changer_page, args=(1,), use_container_width=True)
 
 q = normaliser(st.text_input('🔍 Rechercher un mot',key='recherche',placeholder='Ex. pèlerinage'))
