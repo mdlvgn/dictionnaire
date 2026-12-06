@@ -13,7 +13,7 @@ from filelock import FileLock
 
 st.set_page_config(page_title='Mon dictionnaire', page_icon='📖', layout='wide')
 FICHIER = Path(__file__).resolve().parent / 'dictionnaire.xlsx'
-JOUEURS = ['Marlène', 'Marie-Line', 'Martin', 'Florence','Laura']
+JOUEURS = ['Marlène', 'Marie-Line', 'Martin', 'Florence', 'Laura']
 VOICES = {
     'Vivienne (femme)': ('fr-FR-VivienneMultilingualNeural', '+0%', '+0Hz'),
     'Rémy (homme)': ('fr-FR-RemyMultilingualNeural', '+0%', '+0Hz'),
@@ -88,6 +88,7 @@ def repondre(idx, mot, joueur, statut):
         st.session_state.courant = None
         st.session_state.pop('audio',None)
         st.session_state.message = f'Réponse enregistrée : {mot}'
+        st.session_state[f'historique_page_{joueur}'] = 0
     except Exception as e:
         st.session_state.erreur = f'Enregistrement impossible. Fermez Excel puis réessayez. ({e})'
 
@@ -130,6 +131,31 @@ for col, label, valeur in zip(st.columns(5), ['Total','Mots étudiés','Je savai
 st.progress(float(vus.mean()) if len(df) else 0., text=f'{vus.sum()} / {len(df)} entrées étudiées')
 if 'message' in st.session_state: st.success(st.session_state.pop('message'))
 if 'erreur' in st.session_state: st.error(st.session_state.pop('erreur'))
+def afficher_historique():
+    with st.expander(f'📚 Mon historique ({int(vus.sum())} mots étudiés)'):
+        historique = df.loc[vus, ['Mot', 'Catégorie', 'Définition', d]].copy()
+        historique['Statut'] = savais.loc[historique.index].map({True: '✅ Je savais', False: '💡 J’ai appris'})
+        if historique.empty:
+            st.info('Aucun mot étudié pour le moment.')
+            return
+        historique['_date'] = pd.to_datetime(historique[d], format='mixed', dayfirst=True, errors='coerce')
+        historique = historique.sort_values('_date', ascending=False, kind='stable', na_position='last')
+        taille = 20
+        total = len(historique)
+        pages = (total + taille - 1) // taille
+        cle = f'historique_page_{joueur}'
+        numero = max(0, min(st.session_state.get(cle, 0), pages - 1))
+        st.session_state[cle] = numero
+        extrait = historique.iloc[numero * taille:(numero + 1) * taille].copy()
+        extrait['Date et heure'] = extrait['_date'].dt.strftime('%d/%m/%Y %H:%M:%S').fillna('')
+        st.dataframe(extrait[['Mot', 'Catégorie', 'Statut', 'Date et heure']], hide_index=True, use_container_width=True)
+        precedent, info, suivant = st.columns([1, 2, 1])
+        def changer_page(delta):
+            st.session_state[cle] = numero + delta
+        precedent.button('← Page précédente', key=f'hist_prec_{joueur}', disabled=numero == 0, on_click=changer_page, args=(-1,), use_container_width=True)
+        info.caption(f'Page {numero + 1} / {pages} — {total} mots étudiés')
+        suivant.button('Page suivante →', key=f'hist_suiv_{joueur}', disabled=numero >= pages - 1, on_click=changer_page, args=(1,), use_container_width=True)
+
 q = normaliser(st.text_input('🔍 Rechercher un mot',key='recherche',placeholder='Ex. pèlerinage'))
 if q:
     exact = df['_norm'].eq(q)
@@ -137,12 +163,12 @@ if q:
     contient = df['_norm'].str.contains(q,regex=False)
     resultats = pd.concat([df[exact],df[debut & ~exact],df[contient & ~debut]]).head(100)
     if resultats.empty:
-        st.warning('Mot introuvable.'); st.stop()
+        st.warning('Mot introuvable.'); afficher_historique(); st.stop()
     idx = st.selectbox('Résultats',resultats.index.tolist(),format_func=lambda i: f"{df.at[i,'Mot']} — {df.loc[i].get('Catégorie','')}",key=f'resultat_{q}')
 else:
     restants = df.index[~vus].tolist()
     if not restants:
-        st.success('Tous les mots ont été étudiés !'); st.stop()
+        st.success('Tous les mots ont été étudiés !'); afficher_historique(); st.stop()
     if st.session_state.get('courant') not in restants:
         st.session_state.courant = random.choice(restants)
     idx = st.session_state.courant
@@ -189,3 +215,6 @@ if vus.loc[idx]:
 c1,c2 = st.columns(2)
 c1.button('✅ Je savais',on_click=repondre,args=(idx,ligne['Mot'],joueur,'savais'),use_container_width=True)
 c2.button('💡 J’ai appris',on_click=repondre,args=(idx,ligne['Mot'],joueur,'appris'),type='primary',use_container_width=True)
+
+# Historique des mots étudiés
+afficher_historique()
