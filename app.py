@@ -16,6 +16,7 @@ from io import BytesIO
 import pandas as pd
 import streamlit as st
 import edge_tts
+from deep_translator import GoogleTranslator
 from openpyxl import load_workbook
 from filelock import FileLock
 
@@ -46,6 +47,52 @@ def formater_definition(texte):
 def afficher_texte(texte):
     st.markdown('<div style="white-space: pre-wrap; overflow-wrap: anywhere;">'
                 + escape(formater_texte(texte)) + '</div>', unsafe_allow_html=True)
+
+
+@st.cache_data(show_spinner=False, ttl=86400, max_entries=4096)
+def traduire(texte, langue):
+    traducteur = GoogleTranslator(source='fr', target=langue)
+    resultat = []
+    for ligne in texte.split('\n'):
+        morceaux = []
+        while len(ligne) > 4500:
+            limite = ligne.rfind(' ', 0, 4500)
+            if limite <= 0:
+                limite = 4500
+            morceaux.append(traducteur.translate(ligne[:limite]))
+            ligne = ligne[limite:].lstrip()
+        if ligne.strip():
+            morceaux.append(traducteur.translate(ligne))
+        resultat.append(' '.join(morceaux))
+    return '\n'.join(resultat)
+
+
+def afficher_traductions(idx, ligne, joueur):
+    langues = [
+        ('🇪🇸 Spanish', 'es', ['Palabra', 'Categoría', 'Definición', 'Ejemplos', 'Sinónimos', 'Antónimos', 'Palabras confundidas']),
+        ('🇬🇧 English', 'en', ['Word', 'Category', 'Definition', 'Examples', 'Synonyms', 'Antonyms', 'Confused words']),
+    ]
+    champs = ['Mot', 'Catégorie', 'Définition', 'Exemples', 'Synonymes', 'Antonymes', 'Confondus']
+    donnees = tuple(formater_definition(ligne.get(c, '')) if c == 'Définition' else formater_texte(ligne.get(c, '')) for c in champs)
+    identite = (joueur, int(idx), donnees)
+    if st.session_state.get('traduction_identite') != identite:
+        st.session_state.traduction_identite = identite
+        st.session_state.traductions_affichees = {}
+    for titre, langue, labels in langues:
+        with st.expander(titre, expanded=False):
+            if st.button('Traduire', key=f'traduire_{joueur}_{idx}_{langue}', use_container_width=True):
+                try:
+                    with st.spinner('Traduction en cours…'):
+                        resultat = [traduire(t, langue) if t.strip() else '' for t in donnees]
+                    st.session_state.traductions_affichees[langue] = resultat
+                except Exception:
+                    st.warning('Traduction temporairement indisponible. Réessayez plus tard.')
+            resultat = st.session_state.traductions_affichees.get(langue)
+            if resultat:
+                for label, texte in zip(labels, resultat):
+                    if texte:
+                        st.markdown(f'**{label} :**')
+                        afficher_texte(texte)
 
 
 def normaliser(s):
@@ -510,6 +557,7 @@ if st.session_state.get('audio'):
 if vus.loc[idx]:
     st.info('Déjà noté : '+('Je savais' if savais.loc[idx] else 'J’ai appris')+' — '+str(ligne[d]))
 formulaire_editeur(idx, ligne)
+afficher_traductions(idx, ligne, joueur)
 c1,c2 = st.columns(2)
 c1.button('✅ Je savais',on_click=repondre,args=(idx,ligne['Mot'],joueur,'savais'),use_container_width=True)
 c2.button('💡 J’ai appris',on_click=repondre,args=(idx,ligne['Mot'],joueur,'appris'),type='primary',use_container_width=True)
