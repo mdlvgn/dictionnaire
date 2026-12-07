@@ -3,8 +3,6 @@ import re
 from html import escape
 from copy import copy
 import hmac
-import csv
-from io import StringIO
 import base64
 import requests
 from zoneinfo import ZoneInfo
@@ -175,101 +173,23 @@ def ajouter_colonnes():
 
 @st.cache_resource
 def file_sauvegardes():
-    return ThreadPoolExecutor(max_workers=5)
+    return ThreadPoolExecutor(max_workers=1)
 
-
-
-def chemin_progression(joueur, cfg):
-    nom = normaliser(joueur).replace(' ', '_') + '.csv'
-    if not cfg:
-        return FICHIER.parent / 'progressions' / nom
-    url, branche, headers = cfg
-    return url.split('/contents/', 1)[0] + '/contents/progressions/' + nom
-
-
-def lire_progression(joueur, cfg):
-    chemin = chemin_progression(joueur, cfg)
-    if not cfg:
-        if not chemin.exists():
-            return {}, None, False
-        contenu = chemin.read_text(encoding='utf-8-sig')
-        sha = None
-    else:
-        _, branche, headers = cfg
-        rep = requests.get(chemin, headers=headers, params={'ref': branche}, timeout=30)
-        if rep.status_code == 404:
-            return {}, None, False
-        rep.raise_for_status()
-        meta = rep.json()
-        contenu = base64.b64decode(meta['content']).decode('utf-8-sig')
-        sha = meta['sha']
-    return {int(r['ligne']): r for r in csv.DictReader(StringIO(contenu))}, sha, True
-
-
-def ecrire_progression(joueur, donnees, sha, cfg):
-    tampon = StringIO()
-    writer = csv.DictWriter(tampon, fieldnames=['ligne', 'statut', 'date'])
-    writer.writeheader()
-    writer.writerows(donnees[k] for k in sorted(donnees))
-    contenu = tampon.getvalue().encode('utf-8')
-    chemin = chemin_progression(joueur, cfg)
-    if not cfg:
-        chemin.parent.mkdir(parents=True, exist_ok=True)
-        tmp = chemin.with_suffix('.tmp')
-        tmp.write_bytes(contenu)
-        tmp.replace(chemin)
-        return
-    _, branche, headers = cfg
-    payload = {'message': 'Progression ' + joueur, 'branch': branche,
-               'content': base64.b64encode(contenu).decode('ascii')}
-    if sha is not None:
-        payload['sha'] = sha
-    rep = requests.put(chemin, headers=headers, json=payload, timeout=60)
-    if rep.status_code in (409, 422):
-        _, actuel, existe = lire_progression(joueur, cfg)
-        if actuel != sha:
-            raise Conflit('Progression modifiée simultanément.')
-    rep.raise_for_status()
-
-
-def initialiser_progression(joueur, df, cfg):
-    # Migration unique : les anciennes réponses Excel restent intactes.
-    with FileLock(str(FICHIER) + '.' + normaliser(joueur) + '.lock', timeout=60):
-        for tentative in range(5):
-            donnees, sha, existe = lire_progression(joueur, cfg)
-            if existe:
-                return donnees
-            a, b, d = colonnes_joueur(joueur)
-            def coche_ancienne(v):
-                return str(v).strip().lower() in {'✓','✔','x','oui','true','1','1.0'}
-            for idx, ligne in df.iterrows():
-                savais = coche_ancienne(ligne.get(a, ''))
-                appris = coche_ancienne(ligne.get(b, ''))
-                if savais or appris:
-                    date = ligne.get(d, '') or ligne.get(d.replace('Date et heure', 'Date'), '')
-                    donnees[int(idx)] = {'ligne': int(idx), 'statut': 'savais' if savais else 'appris', 'date': str(date)}
-            try:
-                ecrire_progression(joueur, donnees, sha, cfg)
-                return donnees
-            except Conflit:
-                if tentative == 4:
-                    raise
 
 
 def enregistrer_reponse(idx, mot, joueur, statut, date, cfg):
-    with FileLock(str(FICHIER) + '.' + normaliser(joueur) + '.lock', timeout=60):
-        for tentative in range(5):
-            donnees, sha, existe = lire_progression(joueur, cfg)
-            if not existe:
-                raise ValueError('Progression absente : rechargez la page.')
-            donnees[int(idx)] = {'ligne': int(idx), 'statut': statut,
-                                 'date': date.strftime('%d/%m/%Y %H:%M:%S')}
-            try:
-                ecrire_progression(joueur, donnees, sha, cfg)
-                return
-            except Conflit:
-                if tentative == 4:
-                    raise
+    def action(ws, cols):
+        r = int(idx) + 2
+        if str(ws.cell(r, cols['Mot']).value) != str(mot):
+            raise ValueError('Le mot a changé. Rechargez la page.')
+        a, b, d = colonnes_joueur(joueur)
+        ws.cell(r, cols[a]).value = '✓' if statut == 'savais' else None
+        ws.cell(r, cols[b]).value = '✓' if statut == 'appris' else None
+        cellule = ws.cell(r, cols[d])
+        cellule.value = date
+        cellule.number_format = 'dd/mm/yyyy hh:mm:ss'
+        return True
+    modifier_excel(action, cfg)
 
 
 def repondre(idx, mot, joueur, statut):
@@ -330,15 +250,9 @@ try:
         cfg = configuration()
         version = 'github' if cfg else FICHIER.stat().st_mtime_ns
         df = charger(version)
-        for j in JOUEURS:
-            progression = initialiser_progression(j, df, cfg or False)
-            a, b, d = colonnes_joueur(j)
-            df[a] = df[b] = df[d] = ''
-            for idx, r in progression.items():
-                if idx in df.index:
-                    df.at[idx, a] = '✓' if r['statut'] == 'savais' else ''
-                    df.at[idx, b] = '✓' if r['statut'] == 'appris' else ''
-                    df.at[idx, d] = r['date']
+        if any(c not in df.columns for j in JOUEURS for c in colonnes_joueur(j)):
+            ajouter_colonnes()
+            df = charger('github' if cfg else FICHIER.stat().st_mtime_ns)
         st.session_state.df_jeu = df.copy()
     df = st.session_state.df_jeu
 except Exception as e:
@@ -445,19 +359,18 @@ if st.session_state.get('joueur') != joueur:
 st.title(f'📖 Mon dictionnaire — {joueur}')
 for col, label, valeur in zip(st.columns(5), ['Total','Mots étudiés','Je savais','J’ai appris','Restants'], [len(df),vus.sum(),savais.sum(),appris.sum(),len(df)-vus.sum()]):
     col.metric(label, f'{valeur:,}'.replace(',',' '))
-st.markdown("""
-<style>
-[data-testid="stProgress"] div[role="progressbar"] > div > div {
-    background-color: #22c55e !important;
-}
-</style>
-""", unsafe_allow_html=True)  
 progression = float(vus.mean()) if len(df) else 0.
-
-st.progress(
-    progression,
-    text=f'{progression:.2%}'.replace('.', ',') + ' des mots étudiés'
-)
+pourcentage = progression * 100
+affichage = f"{pourcentage:.2f}".replace(".", ",")
+st.markdown(f"""
+<div style="margin-bottom: 15px;">
+  <div style="font-size: 14px; margin-bottom: 8px;">{affichage} % des mots étudiés</div>
+  <div role="progressbar" aria-valuenow="{pourcentage}" aria-valuemin="0" aria-valuemax="100"
+       style="background-color:#302e2b;border-radius:10px;height:10px;width:100%;overflow:hidden;">
+    <div style="background-color:#22c55e;width:{pourcentage}%;min-width:{4 if progression > 0 else 0}px;height:100%;border-radius:10px;"></div>
+  </div>
+</div>
+""", unsafe_allow_html=True)
 if 'message' in st.session_state: st.success(st.session_state.pop('message'))
 if 'erreur' in st.session_state: st.error(st.session_state.pop('erreur'))
 def afficher_historique():
