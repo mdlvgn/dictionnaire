@@ -367,7 +367,7 @@ st.markdown(f"""
   <div style="font-size: 14px; margin-bottom: 8px;">{affichage} % des mots étudiés</div>
   <div role="progressbar" aria-valuenow="{pourcentage}" aria-valuemin="0" aria-valuemax="100"
        style="background-color:#302e2b;border-radius:10px;height:10px;width:100%;overflow:hidden;">
-    <div style="background-color:#22c55e;width:{pourcentage}%;min-width:{4 if progression > 0 else 0}px;height:100%;border-radius:10px;"></div>
+    <div style="background-color:#22c55e;width: {round(pourcentage, 2)}%;min-width: {4 if round(pourcentage, 2) > 0 else 0}px;height:100%;border-radius:10px;"></div>
   </div>
 </div>
 """, unsafe_allow_html=True)
