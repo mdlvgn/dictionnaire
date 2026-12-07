@@ -1,7 +1,8 @@
-streamlit>=1.40
-pandas>=2.0
+streamlit>=1.37.0
+pandas
 openpyxl
-filelock
-edge-tts
 requests
+edge-tts
+filelock
+deep-translator
 tzdata
