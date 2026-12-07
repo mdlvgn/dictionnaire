@@ -108,7 +108,7 @@ CHAMPS_TRADUCTION = ['Mot', 'Catégorie', 'Définition', 'Exemples', 'Synonymes'
 
 def afficher_traductions(idx, ligne, joueur):
     langues = [
-        ('🇪🇸 Spanish', 'es', ['Palabra', 'Categoría', 'Definición', 'Ejemplos', 'Sinónimos', 'Antónimos', 'Palabras confundidas']),
+        ('🇪🇸 Español', 'es', ['Palabra', 'Categoría', 'Definición', 'Ejemplos', 'Sinónimos', 'Antónimos', 'Palabras confundidas']),
         ('🇬🇧 English', 'en', ['Word', 'Category', 'Definition', 'Examples', 'Synonyms', 'Antonyms', 'Confused words']),
     ]
     sources = tuple(str(ligne.get(c, '')) for c in CHAMPS_TRADUCTION)
@@ -117,7 +117,7 @@ def afficher_traductions(idx, ligne, joueur):
         st.session_state.traduction_identite = identite
         st.session_state.traductions_affichees = {}
         for code in ('es', 'en'):
-            st.session_state.pop(f'ouvrir_traduction_{code}', None)
+            st.session_state[f'ouvrir_traduction_{code}'] = False
     for titre, langue, labels in langues:
         if not st.toggle(titre, key=f'ouvrir_traduction_{langue}'):
             continue
@@ -331,6 +331,8 @@ def repondre(idx, mot, joueur, statut):
         df.at[idx, titre] = texte
     st.session_state.pop('traduction_identite', None)
     st.session_state.pop('traductions_affichees', None)
+    for code in ('es', 'en'):
+        st.session_state[f'ouvrir_traduction_{code}'] = False
     st.session_state.recherche = ''
     st.session_state.courant = None
     st.session_state.pop('audio', None)
