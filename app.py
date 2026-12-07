@@ -254,11 +254,11 @@ for col, label, valeur in zip(st.columns(5), ['Total','Mots étudiés','Je savai
     col.metric(label, f'{valeur:,}'.replace(',',' '))
 st.markdown("""
 <style>
-[data-testid="stProgress"] div[role="progressbar"] > div {
+[data-testid="stProgress"] div[role="progressbar"] > div > div {
     background-color: #22c55e !important;
 }
 </style>
-""", unsafe_allow_html=True)    
+""", unsafe_allow_html=True)  
 st.progress(float(vus.mean()) if len(df) else 0., text=f'{vus.sum()} / {len(df)} entrées étudiées')
 if 'message' in st.session_state: st.success(st.session_state.pop('message'))
 if 'erreur' in st.session_state: st.error(st.session_state.pop('erreur'))
