@@ -427,7 +427,12 @@ st.markdown("""
 }
 </style>
 """, unsafe_allow_html=True)  
-st.progress(float(vus.mean()) if len(df) else 0., text=f'{vus.sum()} / {len(df)} entrées étudiées')
+progression = float(vus.mean()) if len(df) else 0.
+
+st.progress(
+    progression,
+    text=f'{progression:.2%}'.replace('.', ',') + ' des mots étudiés'
+)
 if 'message' in st.session_state: st.success(st.session_state.pop('message'))
 if 'erreur' in st.session_state: st.error(st.session_state.pop('erreur'))
 def afficher_historique():
