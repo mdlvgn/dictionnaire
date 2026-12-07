@@ -354,6 +354,40 @@ if lire or change_voix:
         st.session_state.audio = (identite,audio)
     except Exception as e:
         st.error(f'Lecture vocale indisponible : {e}')
+@st.cache_data(ttl=86400, show_spinner=False)
+def lien_wikipedia(mot):
+    try:
+        reponse = requests.get(
+            "https://fr.wikipedia.org/w/api.php",
+            params={
+                "action": "query",
+                "titles": mot,
+                "redirects": 1,
+                "prop": "info",
+                "inprop": "url",
+                "format": "json"
+            },
+            headers={
+                "User-Agent": "MonDictionnaire/1.0"
+            },
+            timeout=3
+        )
+        reponse.raise_for_status()
+        pages = reponse.json()["query"]["pages"]
+
+        for page in pages.values():
+            if "missing" not in page:
+                return page.get("fullurl")
+
+    except Exception:
+        pass
+
+    return None
+
+url_wiki = lien_wikipedia(str(ligne["Mot"]))
+
+if url_wiki:
+    st.markdown(f"[🌐 Voir sur Wikipédia]({url_wiki})")
 if st.session_state.get('audio'):
     st.audio(st.session_state.audio[1],format='audio/mp3',autoplay=bool(lire or change_voix))
     if st.button('⏹ Arrêter la lecture'):
