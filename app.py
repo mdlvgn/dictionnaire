@@ -1,4 +1,5 @@
 import asyncio
+import hmac
 import base64
 import requests
 from zoneinfo import ZoneInfo
@@ -237,6 +238,87 @@ try:
 except Exception as e:
     st.error(f'Impossible de lire ou mettre à jour Excel : {e}'); st.stop()
 
+CHAMPS_EDITEUR = ['Mot', 'Catégorie', 'Définition', 'Exemples', 'Synonymes', 'Antonymes', 'Confondus']
+
+def editeur_autorise():
+    try:
+        secret = str(st.secrets.get('EDITOR_PASSWORD', ''))
+    except FileNotFoundError:
+        secret = ''
+    return bool(secret) and hmac.compare_digest(str(st.session_state.get('editeur_secret', '')).encode(), secret.encode())
+
+with st.sidebar.expander('🔒 Mode éditeur'):
+    if editeur_autorise():
+        st.success('Mode éditeur actif')
+        if st.button('Se déconnecter'):
+            st.session_state.pop('editeur_secret', None)
+            st.rerun()
+    else:
+        with st.form('connexion_editeur', clear_on_submit=True):
+            mdp = st.text_input('Mot de passe', type='password')
+            if st.form_submit_button('Se connecter'):
+                try:
+                    secret = str(st.secrets.get('EDITOR_PASSWORD', ''))
+                except FileNotFoundError:
+                    secret = ''
+                if secret and hmac.compare_digest(mdp.encode(), secret.encode()):
+                    st.session_state.editeur_secret = secret
+                    st.rerun()
+                else:
+                    st.error('Mot de passe incorrect ou non configuré.')
+
+def enregistrer_edition(idx, anciens, valeurs):
+    if not editeur_autorise():
+        raise PermissionError('Connexion éditeur requise.')
+    if not valeurs['Mot'].strip() or not valeurs['Définition'].strip():
+        raise ValueError('Le mot et la définition sont obligatoires.')
+    def action(ws, cols):
+        if idx is None:
+            r = ws.max_row + 1
+        else:
+            r = int(idx) + 2
+            for champ, ancien in anciens.items():
+                actuel = ws.cell(r, cols[champ]).value if champ in cols else None
+                if str(actuel if actuel is not None else '') != ancien:
+                    raise ValueError('Cette entrée a changé. Rechargez la page avant de modifier.')
+        for champ, valeur in valeurs.items():
+            if champ not in cols:
+                cols[champ] = ws.max_column + 1
+                ws.cell(1, cols[champ], champ)
+            cellule = ws.cell(r, cols[champ])
+            cellule.value = valeur or None
+            if valeur:
+                cellule.data_type = 's'
+        ws.auto_filter.ref = ws.dimensions
+        return True
+    modifier_excel(action)
+
+
+def formulaire_editeur(idx=None, ligne=None):
+    if not editeur_autorise():
+        return
+    anciens = {c: str(ligne.get(c, '')) if ligne is not None else '' for c in CHAMPS_EDITEUR}
+    cle = 'nouveau' if idx is None else str(idx)
+    with st.expander('➕ Ajouter une entrée' if idx is None else '✏️ Modifier cette entrée'):
+        with st.form('edition_' + cle):
+            valeurs = {}
+            for champ in CHAMPS_EDITEUR:
+                widget = st.text_input if champ in ('Mot', 'Catégorie') else st.text_area
+                valeurs[champ] = widget(champ, value=anciens[champ], key=f'edit_{cle}_{champ}')
+            soumis = st.form_submit_button('💾 Enregistrer dans Excel')
+        if soumis:
+            if st.session_state.get('sauvegardes'):
+                st.warning('Attendez la fin des sauvegardes des réponses avant de modifier.')
+                return
+            try:
+                enregistrer_edition(idx, anciens, valeurs)
+                st.session_state.pop('df_jeu', None)
+                st.session_state.pop('audio', None)
+                st.session_state.message = 'Modification enregistrée dans Excel.'
+                st.rerun()
+            except Exception as e:
+                st.error(f'Enregistrement impossible : {e}')
+
 suivi_sauvegardes()
 joueur = st.sidebar.radio('👤 Qui joue ?', JOUEURS)
 a,b,d = colonnes_joueur(joueur)
@@ -305,6 +387,7 @@ def afficher_historique():
         info.caption(f'Page {numero + 1} / {pages} — {total} mots étudiés')
         suivant.button('Page suivante →', key=f'hist_suiv_{joueur}', disabled=numero >= pages - 1, on_click=changer_page, args=(1,), use_container_width=True)
 
+formulaire_editeur()
 q = normaliser(st.text_input('🔍 Rechercher un mot',key='recherche',placeholder='Ex. pèlerinage'))
 if q:
     exact = df['_norm'].eq(q)
@@ -395,6 +478,7 @@ if st.session_state.get('audio'):
         st.rerun()
 if vus.loc[idx]:
     st.info('Déjà noté : '+('Je savais' if savais.loc[idx] else 'J’ai appris')+' — '+str(ligne[d]))
+formulaire_editeur(idx, ligne)
 c1,c2 = st.columns(2)
 c1.button('✅ Je savais',on_click=repondre,args=(idx,ligne['Mot'],joueur,'savais'),use_container_width=True)
 c2.button('💡 J’ai appris',on_click=repondre,args=(idx,ligne['Mot'],joueur,'appris'),type='primary',use_container_width=True)
