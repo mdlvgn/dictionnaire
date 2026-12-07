@@ -39,6 +39,12 @@ def formater_texte(texte):
     return texte.replace('\r\n', '\n').replace('\r', '\n').replace('|', '\n')
 
 
+def formater_definition(texte):
+    texte = formater_texte(texte)
+    # Séparer les sens numérotés sans toucher aux décimales (1.5).
+    return re.sub(r'[ \t]+(?=\d{1,2}\.[ \t]+\S)', '\n', texte)
+
+
 def afficher_texte(texte):
     st.markdown('<div style="white-space: pre-wrap; overflow-wrap: anywhere;">'
                 + escape(formater_texte(texte)) + '</div>', unsafe_allow_html=True)
@@ -408,13 +414,14 @@ def formulaire_editeur(idx=None, ligne=None):
             valeurs = {}
             for champ in CHAMPS_EDITEUR:
                 widget = st.text_input if champ in ('Mot', 'Catégorie') else st.text_area
-                valeurs[champ] = widget(champ, value=anciens[champ] if champ in ('Mot', 'Catégorie') else formater_texte(anciens[champ]), key=f'edit_{cle}_{champ}')
+                valeurs[champ] = widget(champ, value=anciens[champ] if champ in ('Mot', 'Catégorie') else (formater_definition(anciens[champ]) if champ == 'Définition' else formater_texte(anciens[champ])), key=f'edit_{cle}_{champ}')
             soumis = st.form_submit_button('💾 Enregistrer dans Excel')
         if soumis:
             if st.session_state.get('sauvegardes'):
                 st.warning('Attendez la fin des sauvegardes des réponses avant de modifier.')
                 return
             try:
+                valeurs['Définition'] = formater_definition(valeurs['Définition'])
                 enregistrer_edition(idx, anciens, valeurs)
                 st.session_state.pop('df_jeu', None)
                 st.session_state.pop('audio', None)
@@ -471,7 +478,7 @@ def afficher_historique():
         extrait = historique.iloc[numero * taille:(numero + 1) * taille].copy()
         extrait['Date et heure'] = extrait['_date'].dt.strftime('%d/%m/%Y %H:%M:%S').fillna('')
         tableau = extrait[['Mot', 'Catégorie', 'Définition', 'Statut', 'Date et heure']].fillna('')
-        tableau['Définition'] = tableau['Définition'].map(formater_texte)
+        tableau['Définition'] = tableau['Définition'].map(formater_definition)
         html = tableau.to_html(index=False, escape=True, classes='historique-mots', border=0)
         st.markdown("""
 <style>
@@ -525,7 +532,7 @@ with son:
     st.write('')
     lire = st.button('🔊 Écouter',key=f'lire_{idx}')
 st.subheader('Définition')
-definition = formater_texte(ligne.get('Définition', ''))
+definition = formater_definition(ligne.get('Définition', ''))
 afficher_texte(definition or 'Définition non disponible.')
 parties = [str(ligne['Mot']), 'Définition. ' + definition]
 for champ in ['Exemples', 'Synonymes', 'Antonymes', 'Confondus']:
