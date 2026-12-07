@@ -55,9 +55,10 @@ def configuration():
     return url, branche, {'Authorization': f'Bearer {token}', 'Accept': 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28'}
 
 
-def lire_source():
-    cfg = configuration()
+def lire_source(cfg=None):
     if cfg is None:
+        cfg = configuration()
+    if not cfg:
         return FICHIER.read_bytes(), None
     url, branche, headers = cfg
     rep = requests.get(url, headers=headers, params={'ref': branche}, timeout=90)
@@ -77,9 +78,8 @@ class Conflit(Exception):
     pass
 
 
-def sauvegarder(wb, sha):
-    cfg = configuration()
-    if cfg is None:
+def sauvegarder(wb, sha, cfg):
+    if not cfg:
         tmp = FICHIER.with_suffix('.tmp.xlsx')
         try:
             wb.save(tmp)
@@ -95,13 +95,12 @@ def sauvegarder(wb, sha):
         'content': base64.b64encode(buffer.getvalue()).decode('ascii'),
         'sha': sha, 'branch': branche}, timeout=180)
     if rep.status_code in (409, 422):
-        _, actuel = lire_source()
+        _, actuel = lire_source(cfg)
         if actuel != sha:
             raise Conflit('Le fichier a été modifié simultanément.')
     rep.raise_for_status()
 
 
-@st.cache_data(show_spinner=False, ttl=20, max_entries=4)
 def charger(version):
     contenu, _ = lire_source()
     df = pd.read_excel(BytesIO(contenu), sheet_name='Dictionnaire', dtype=str).fillna('')
@@ -126,18 +125,19 @@ def assurer_colonnes(ws):
     return cols, modifie
 
 
-def modifier_excel(action):
+def modifier_excel(action, cfg=None):
+    if cfg is None:
+        cfg = configuration() or False
     with FileLock(str(FICHIER)+'.lock', timeout=60):
         for tentative in range(5):
-            contenu, sha = lire_source()
+            contenu, sha = lire_source(cfg)
             wb = load_workbook(BytesIO(contenu))
             try:
                 ws = wb['Dictionnaire']
                 cols, modifie = assurer_colonnes(ws)
                 changement = action(ws, cols)
                 if modifie or changement:
-                    sauvegarder(wb, sha)
-                charger.clear()
+                    sauvegarder(wb, sha, cfg)
                 return
             except Conflit:
                 if tentative == 4:
@@ -150,27 +150,67 @@ def ajouter_colonnes():
     modifier_excel(lambda ws, cols: False)
 
 
+@st.cache_resource
+def file_sauvegardes():
+    return ThreadPoolExecutor(max_workers=1)
+
+
+
+def enregistrer_reponse(idx, mot, joueur, statut, date, cfg):
+    def action(ws, cols):
+        r = int(idx) + 2
+        if str(ws.cell(r, cols['Mot']).value) != str(mot):
+            raise ValueError('Le dictionnaire a changé. Rechargez la page.')
+        a, b, d = colonnes_joueur(joueur)
+        ws.cell(r, cols[a]).value = '✓' if statut == 'savais' else None
+        ws.cell(r, cols[b]).value = '✓' if statut == 'appris' else None
+        cellule = ws.cell(r, cols[d])
+        cellule.value = date
+        cellule.number_format = 'dd/mm/yyyy hh:mm:ss'
+        return True
+    modifier_excel(action, cfg)
+
+
 def repondre(idx, mot, joueur, statut):
-    try:
-        def action(ws, cols):
-            r = int(idx)+2
-            if str(ws.cell(r,cols['Mot']).value) != str(mot):
-                raise ValueError('Le dictionnaire a changé. Rechargez la page.')
-            a,b,d = colonnes_joueur(joueur)
-            ws.cell(r,cols[a]).value = '✓' if statut == 'savais' else None
-            ws.cell(r,cols[b]).value = '✓' if statut == 'appris' else None
-            cellule = ws.cell(r,cols[d])
-            cellule.value = datetime.now(ZoneInfo('Europe/Malta')).replace(tzinfo=None, microsecond=0)
-            cellule.number_format = 'dd/mm/yyyy hh:mm:ss'
-            return True
-        modifier_excel(action)
-        st.session_state.recherche = ''
-        st.session_state.courant = None
-        st.session_state.pop('audio',None)
-        st.session_state.message = f'Réponse enregistrée dans Excel : {mot}'
-        st.session_state[f'historique_page_{joueur}'] = 0
-    except Exception as e:
-        st.session_state.erreur = f'Enregistrement Excel impossible : {e}'
+    if any(args[0] == idx and args[2] == joueur and (not f.done() or f.exception() is not None) for args, f in st.session_state.get('sauvegardes', [])):
+        st.session_state.erreur = 'Ce mot est déjà en cours de sauvegarde. Attendez ou réessayez la sauvegarde.'
+        return
+    date = datetime.now(ZoneInfo('Europe/Malta')).replace(tzinfo=None, microsecond=0)
+    args = (idx, mot, joueur, statut, date, configuration() or False)
+    futur = file_sauvegardes().submit(enregistrer_reponse, *args)
+    st.session_state.setdefault('sauvegardes', []).append((args, futur))
+    df = st.session_state.df_jeu
+    a, b, d = colonnes_joueur(joueur)
+    df.at[idx, a] = '✓' if statut == 'savais' else ''
+    df.at[idx, b] = '✓' if statut == 'appris' else ''
+    df.at[idx, d] = date.strftime('%d/%m/%Y %H:%M:%S')
+    st.session_state.recherche = ''
+    st.session_state.courant = None
+    st.session_state.pop('audio', None)
+    st.session_state[f'historique_page_{joueur}'] = 0
+
+
+@st.fragment(run_every=2)
+def suivi_sauvegardes():
+    reste = []
+    erreurs = []
+    for args, futur in st.session_state.get('sauvegardes', []):
+        if not futur.done():
+            reste.append((args, futur))
+        elif futur.exception() is not None:
+            erreurs.append((args, futur))
+    st.session_state.sauvegardes = reste + erreurs
+    if reste:
+        st.caption(f'⏳ {len(reste)} réponse(s) en cours de sauvegarde…')
+    if erreurs:
+        st.error(f'{len(erreurs)} sauvegarde(s) en échec. Ne fermez pas la page.')
+        if st.button('Réessayer les sauvegardes'):
+            st.session_state.sauvegardes = reste + [
+                (args, file_sauvegardes().submit(enregistrer_reponse, *args))
+                for args, _ in erreurs
+            ]
+            st.rerun(scope='fragment')
+
 
 async def generer_audio(texte, voice, rate, pitch):
     buffer = BytesIO()
@@ -185,15 +225,19 @@ def generer_audio_sync(texte, voice, rate, pitch):
         return pool.submit(lambda: asyncio.run(generer_audio(texte,voice,rate,pitch))).result()
 
 try:
-    cfg = configuration()
-    version = 'github' if cfg else FICHIER.stat().st_mtime_ns
-    df = charger(version)
-    if any(c not in df.columns for j in JOUEURS for c in colonnes_joueur(j)):
-        ajouter_colonnes()
-        df = charger('github' if cfg else FICHIER.stat().st_mtime_ns)
+    if 'df_jeu' not in st.session_state:
+        cfg = configuration()
+        version = 'github' if cfg else FICHIER.stat().st_mtime_ns
+        df = charger(version)
+        if any(c not in df.columns for j in JOUEURS for c in colonnes_joueur(j)):
+            ajouter_colonnes()
+            df = charger('github' if cfg else FICHIER.stat().st_mtime_ns)
+        st.session_state.df_jeu = df.copy()
+    df = st.session_state.df_jeu
 except Exception as e:
     st.error(f'Impossible de lire ou mettre à jour Excel : {e}'); st.stop()
 
+suivi_sauvegardes()
 joueur = st.sidebar.radio('👤 Qui joue ?', JOUEURS)
 a,b,d = colonnes_joueur(joueur)
 def coche(v):
