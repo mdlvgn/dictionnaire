@@ -1,4 +1,7 @@
 import asyncio
+import re
+from html import escape
+from copy import copy
 import hmac
 import csv
 from io import StringIO
@@ -29,6 +32,17 @@ VOICES = {
     'Éloïse (enfant)': ('fr-FR-EloiseNeural', '-12%', '+0Hz'),
     'Henri (jeune)': ('fr-FR-HenriNeural', '-5%', '+25Hz'),
 }
+
+def formater_texte(texte):
+    texte = str(texte or '')
+    texte = re.sub(r'<br\s*/?>', '\n', texte, flags=re.IGNORECASE)
+    return texte.replace('\r\n', '\n').replace('\r', '\n').replace('|', '\n')
+
+
+def afficher_texte(texte):
+    st.markdown('<div style="white-space: pre-wrap; overflow-wrap: anywhere;">'
+                + escape(formater_texte(texte)) + '</div>', unsafe_allow_html=True)
+
 
 def normaliser(s):
     return ''.join(c for c in unicodedata.normalize('NFD', str(s).casefold()) if not unicodedata.combining(c)).replace('œ','oe').replace('’', "'").strip()
@@ -375,6 +389,10 @@ def enregistrer_edition(idx, anciens, valeurs):
             cellule.value = valeur or None
             if valeur:
                 cellule.data_type = 's'
+            if champ not in ('Mot', 'Catégorie'):
+                alignement = copy(cellule.alignment)
+                alignement.wrap_text = True
+                cellule.alignment = alignement
         ws.auto_filter.ref = ws.dimensions
         return True
     modifier_excel(action)
@@ -390,7 +408,7 @@ def formulaire_editeur(idx=None, ligne=None):
             valeurs = {}
             for champ in CHAMPS_EDITEUR:
                 widget = st.text_input if champ in ('Mot', 'Catégorie') else st.text_area
-                valeurs[champ] = widget(champ, value=anciens[champ], key=f'edit_{cle}_{champ}')
+                valeurs[champ] = widget(champ, value=anciens[champ] if champ in ('Mot', 'Catégorie') else formater_texte(anciens[champ]), key=f'edit_{cle}_{champ}')
             soumis = st.form_submit_button('💾 Enregistrer dans Excel')
         if soumis:
             if st.session_state.get('sauvegardes'):
@@ -453,12 +471,13 @@ def afficher_historique():
         extrait = historique.iloc[numero * taille:(numero + 1) * taille].copy()
         extrait['Date et heure'] = extrait['_date'].dt.strftime('%d/%m/%Y %H:%M:%S').fillna('')
         tableau = extrait[['Mot', 'Catégorie', 'Définition', 'Statut', 'Date et heure']].fillna('')
+        tableau['Définition'] = tableau['Définition'].map(formater_texte)
         html = tableau.to_html(index=False, escape=True, classes='historique-mots', border=0)
         st.markdown("""
 <style>
 .historique-mots { width: 100%; table-layout: fixed; border-collapse: collapse; }
 .historique-mots th, .historique-mots td {
-    white-space: normal !important;
+    white-space: pre-wrap !important;
     overflow-wrap: anywhere;
     vertical-align: top;
     text-align: left;
@@ -506,14 +525,15 @@ with son:
     st.write('')
     lire = st.button('🔊 Écouter',key=f'lire_{idx}')
 st.subheader('Définition')
-st.write(ligne.get('Définition','') or 'Définition non disponible.')
-parties = [str(ligne['Mot']), 'Définition. '+str(ligne.get('Définition',''))]
-for champ in ['Exemples','Synonymes','Antonymes','Confondus']:
+definition = formater_texte(ligne.get('Définition', ''))
+afficher_texte(definition or 'Définition non disponible.')
+parties = [str(ligne['Mot']), 'Définition. ' + definition]
+for champ in ['Exemples', 'Synonymes', 'Antonymes', 'Confondus']:
     if ligne.get(champ):
         st.markdown(f'**{champ} :**')
-        for element in str(ligne[champ]).split('|'):
-            if element.strip(): st.write(element.strip())
-        parties.append(champ+'. '+str(ligne[champ]).replace('|','. '))
+        texte = formater_texte(ligne[champ])
+        afficher_texte(texte)
+        parties.append(champ + '. ' + texte)
 texte_audio = '. '.join(parties)
 identite = (joueur,int(idx),voice_label,texte_audio)
 ancien = st.session_state.get('audio')
