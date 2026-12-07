@@ -1,4 +1,5 @@
 import asyncio
+import os
 import re
 from html import escape
 from copy import copy
@@ -16,7 +17,7 @@ from io import BytesIO
 import pandas as pd
 import streamlit as st
 import edge_tts
-from deep_translator import GoogleTranslator
+from deep_translator import GoogleTranslator, MyMemoryTranslator, DeeplTranslator
 from openpyxl import load_workbook
 from filelock import FileLock
 
@@ -49,22 +50,60 @@ def afficher_texte(texte):
                 + escape(formater_texte(texte)) + '</div>', unsafe_allow_html=True)
 
 
-@st.cache_data(show_spinner=False, ttl=86400, max_entries=4096)
-def traduire(texte, langue):
-    traducteur = GoogleTranslator(source='fr', target=langue)
+def cle_deepl():
+    try:
+        return str(st.secrets.get('DEEPL_API_KEY', '') or os.getenv('DEEPL_API_KEY', ''))
+    except FileNotFoundError:
+        return os.getenv('DEEPL_API_KEY', '')
+
+
+def traduire_service(texte, langue, service):
+    if service == 'Google':
+        traducteur = GoogleTranslator(source='fr', target=langue)
+        limite = 4500
+    elif service == 'MyMemory':
+        traducteur = MyMemoryTranslator(source='fr-FR', target={'es': 'es-ES', 'en': 'en-GB'}[langue])
+        limite = 450
+    else:
+        cle = cle_deepl()
+        traducteur = DeeplTranslator(api_key=cle, source='fr', target=langue, use_free_api=cle.endswith(':fx'))
+        limite = 4500
     resultat = []
     for ligne in texte.split('\n'):
         morceaux = []
-        while len(ligne) > 4500:
-            limite = ligne.rfind(' ', 0, 4500)
-            if limite <= 0:
-                limite = 4500
-            morceaux.append(traducteur.translate(ligne[:limite]))
-            ligne = ligne[limite:].lstrip()
-        if ligne.strip():
-            morceaux.append(traducteur.translate(ligne))
+        while ligne.strip():
+            taille = min(len(ligne), limite)
+            if service == 'MyMemory':
+                while len(ligne[:taille].encode('utf-8')) > 450:
+                    taille -= 1
+            if taille < len(ligne):
+                espace = ligne.rfind(' ', 0, taille)
+                if espace > 0:
+                    taille = espace
+            traduit = traducteur.translate(ligne[:taille])
+            if not isinstance(traduit, str) or not traduit.strip() or any(x in traduit.upper() for x in ('MYMEMORY WARNING', 'QUERY LENGTH LIMIT EXCEEDED', 'YOU USED ALL AVAILABLE FREE TRANSLATIONS')):
+                raise ValueError('Réponse de traduction invalide')
+            morceaux.append(traduit)
+            ligne = ligne[taille:].lstrip()
         resultat.append(' '.join(morceaux))
     return '\n'.join(resultat)
+
+
+@st.cache_data(show_spinner=False, ttl=86400, max_entries=4096)
+def traduire(texte, langue):
+    services = ['Google', 'MyMemory']
+    if cle_deepl():
+        services.append('DeepL')
+    erreurs = []
+    for service in services:
+        try:
+            return traduire_service(texte, langue, service)
+        except Exception as exc:
+            erreurs.append(f'{service}: {type(exc).__name__}')
+    raise RuntimeError(' / '.join(erreurs))
+
+
+CHAMPS_TRADUCTION = ['Mot', 'Catégorie', 'Définition', 'Exemples', 'Synonymes', 'Antonymes', 'Confondus']
 
 
 def afficher_traductions(idx, ligne, joueur):
@@ -72,27 +111,39 @@ def afficher_traductions(idx, ligne, joueur):
         ('🇪🇸 Spanish', 'es', ['Palabra', 'Categoría', 'Definición', 'Ejemplos', 'Sinónimos', 'Antónimos', 'Palabras confundidas']),
         ('🇬🇧 English', 'en', ['Word', 'Category', 'Definition', 'Examples', 'Synonyms', 'Antonyms', 'Confused words']),
     ]
-    champs = ['Mot', 'Catégorie', 'Définition', 'Exemples', 'Synonymes', 'Antonymes', 'Confondus']
-    donnees = tuple(formater_definition(ligne.get(c, '')) if c == 'Définition' else formater_texte(ligne.get(c, '')) for c in champs)
-    identite = (joueur, int(idx), donnees)
+    sources = tuple(str(ligne.get(c, '')) for c in CHAMPS_TRADUCTION)
+    identite = (joueur, int(idx), sources)
     if st.session_state.get('traduction_identite') != identite:
         st.session_state.traduction_identite = identite
         st.session_state.traductions_affichees = {}
+        for code in ('es', 'en'):
+            st.session_state.pop(f'ouvrir_traduction_{code}', None)
     for titre, langue, labels in langues:
-        with st.expander(titre, expanded=False):
-            if st.button('Traduire', key=f'traduire_{joueur}_{idx}_{langue}', use_container_width=True):
-                try:
-                    with st.spinner('Traduction en cours…'):
-                        resultat = [traduire(t, langue) if t.strip() else '' for t in donnees]
-                    st.session_state.traductions_affichees[langue] = resultat
-                except Exception:
-                    st.warning('Traduction temporairement indisponible. Réessayez plus tard.')
-            resultat = st.session_state.traductions_affichees.get(langue)
-            if resultat:
-                for label, texte in zip(labels, resultat):
-                    if texte:
-                        st.markdown(f'**{label} :**')
-                        afficher_texte(texte)
+        if not st.toggle(titre, key=f'ouvrir_traduction_{langue}'):
+            continue
+        resultat = st.session_state.traductions_affichees.setdefault(langue, {})
+        with st.container(border=True):
+            try:
+                with st.spinner('Traduction en cours…'):
+                    for champ, source in zip(CHAMPS_TRADUCTION, sources):
+                        if not source.strip() or champ in resultat:
+                            continue
+                        existant = str(ligne.get(f'{champ}_{langue.upper()}', ''))
+                        if existant.strip():
+                            resultat[champ] = existant
+                        else:
+                            texte = formater_definition(source) if champ == 'Définition' else formater_texte(source)
+                            traduit = traduire(texte, langue)
+                            if not traduit or not traduit.strip():
+                                raise ValueError('Traduction vide')
+                            resultat[champ] = traduit
+            except Exception as exc:
+                st.warning('Traduction temporairement indisponible. Fermez puis rouvrez cette langue pour réessayer.')
+                st.caption(str(exc))
+            for champ, label in zip(CHAMPS_TRADUCTION, labels):
+                if resultat.get(champ):
+                    st.markdown(f'**{label} :**')
+                    afficher_texte(resultat[champ])
 
 
 def normaliser(s):
@@ -224,7 +275,7 @@ def file_sauvegardes():
 
 
 
-def enregistrer_reponse(idx, mot, joueur, statut, date, cfg):
+def enregistrer_reponse(idx, mot, joueur, statut, date, cfg, traductions):
     def action(ws, cols):
         r = int(idx) + 2
         if str(ws.cell(r, cols['Mot']).value) != str(mot):
@@ -235,6 +286,19 @@ def enregistrer_reponse(idx, mot, joueur, statut, date, cfg):
         cellule = ws.cell(r, cols[d])
         cellule.value = date
         cellule.number_format = 'dd/mm/yyyy hh:mm:ss'
+        for champ, langue, source, texte in traductions:
+            actuel = ws.cell(r, cols[champ]).value if champ in cols else None
+            if str(actuel if actuel is not None else '') != source:
+                continue  # Le français a changé depuis la traduction.
+            titre = f'{champ}_{langue.upper()}'
+            if titre not in cols:
+                cols[titre] = ws.max_column + 1
+                ws.cell(1, cols[titre], titre)
+            cible = ws.cell(r, cols[titre])
+            if not cible.value:
+                cible.value = texte
+                cible.data_type = 's'
+        ws.auto_filter.ref = ws.dimensions
         return True
     modifier_excel(action, cfg)
 
@@ -244,7 +308,15 @@ def repondre(idx, mot, joueur, statut):
         st.session_state.erreur = 'Ce mot est déjà en cours de sauvegarde. Attendez ou réessayez la sauvegarde.'
         return
     date = datetime.now(ZoneInfo('Europe/Malta')).replace(tzinfo=None, microsecond=0)
-    args = (idx, mot, joueur, statut, date, configuration() or False)
+    traductions = []
+    identite = st.session_state.get('traduction_identite')
+    if identite and identite[:2] == (joueur, int(idx)):
+        sources = dict(zip(CHAMPS_TRADUCTION, identite[2]))
+        for langue, valeurs in st.session_state.get('traductions_affichees', {}).items():
+            for champ, texte in valeurs.items():
+                if texte.strip():
+                    traductions.append((champ, langue, sources[champ], texte))
+    args = (idx, mot, joueur, statut, date, configuration() or False, tuple(traductions))
     futur = file_sauvegardes().submit(enregistrer_reponse, *args)
     st.session_state.setdefault('sauvegardes', []).append((args, futur))
     df = st.session_state.df_jeu
@@ -252,6 +324,13 @@ def repondre(idx, mot, joueur, statut):
     df.at[idx, a] = '✓' if statut == 'savais' else ''
     df.at[idx, b] = '✓' if statut == 'appris' else ''
     df.at[idx, d] = date.strftime('%d/%m/%Y %H:%M:%S')
+    for champ, langue, source, texte in traductions:
+        titre = f'{champ}_{langue.upper()}'
+        if titre not in df.columns:
+            df[titre] = ''
+        df.at[idx, titre] = texte
+    st.session_state.pop('traduction_identite', None)
+    st.session_state.pop('traductions_affichees', None)
     st.session_state.recherche = ''
     st.session_state.courant = None
     st.session_state.pop('audio', None)
@@ -349,6 +428,11 @@ def enregistrer_edition(idx, anciens, valeurs):
                 if str(actuel if actuel is not None else '') != ancien:
                     raise ValueError('Cette entrée a changé. Rechargez la page avant de modifier.')
         for champ, valeur in valeurs.items():
+            if idx is not None and valeur != anciens.get(champ, ''):
+                for langue in ('ES', 'EN'):
+                    titre = f'{champ}_{langue}'
+                    if titre in cols:
+                        ws.cell(r, cols[titre]).value = None
             if champ not in cols:
                 cols[champ] = ws.max_column + 1
                 ws.cell(1, cols[champ], champ)
