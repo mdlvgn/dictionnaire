@@ -6,10 +6,25 @@ on:
   workflow_dispatch:
 
 jobs:
+  name: Maintenir mes sites Streamlit actifs
+
+on:
+  schedule:
+    - cron: '15 */4 * * *'
+  workflow_dispatch:
+
+jobs:
   keep-alive:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        site:
+          - https://findyourmovies.streamlit.app/
+          - https://unmotdeplus.streamlit.app/
+          - https://historymap.streamlit.app/
+
     steps:
-      - name: Visiter Streamlit
+      - name: Visiter le site
         run: |
-          curl -L --fail --max-time 60 \
-          "https://TON-SITE.streamlit.app/"
+          curl -L --fail --max-time 60 "${{ matrix.site }}"
