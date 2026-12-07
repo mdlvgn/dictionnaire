@@ -1,12 +1,4 @@
-name: Maintenir le dictionnaire actif
-
-on:
-  schedule:
-    - cron: '15 */4 * * *'
-  workflow_dispatch:
-
-jobs:
-  name: Maintenir mes sites Streamlit actifs
+name: Maintenir mes sites Streamlit actifs
 
 on:
   schedule:
