@@ -1,0 +1,15 @@
+name: Maintenir le dictionnaire actif
+
+on:
+  schedule:
+    - cron: '15 */4 * * *'
+  workflow_dispatch:
+
+jobs:
+  keep-alive:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Visiter Streamlit
+        run: |
+          curl -L --fail --max-time 60 \
+          "https://TON-SITE.streamlit.app/"
