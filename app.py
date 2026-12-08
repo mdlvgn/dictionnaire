@@ -49,11 +49,22 @@ def afficher_texte(texte):
                 + escape(formater_texte(texte)) + '</div>', unsafe_allow_html=True)
 
 
+def afficher_rubrique(titre, texte, grand=False, espace=True):
+    marge = '16px' if espace else '0'
+    style = 'font-size: 26px; font-weight: 600;' if grand else 'font-weight: 700;'
+    st.markdown(
+        f'<div style="margin-top: {marge};">'
+        f'<div style="{style}">{escape(titre)}</div>'
+        '<div style="white-space: pre-wrap; overflow-wrap: anywhere;">'
+        + escape(formater_texte(texte).strip()) + '</div></div>',
+        unsafe_allow_html=True
+    )
+
+
 def afficher_traductions(idx, ligne, joueur):
     for titre, colonne in [('🇪🇸 Español', 'Mot_ES'), ('🇬🇧 English', 'Mot_EN')]:
-        st.markdown(f'**{titre}**')
         mot = str(ligne.get(colonne, '')).strip()
-        afficher_texte(mot or '—')
+        afficher_rubrique(titre, mot or '—')
 
 
 def normaliser(s):
@@ -476,15 +487,13 @@ with voix:
 with son:
     st.write('')
     lire = st.button('🔊 Écouter',key=f'lire_{idx}')
-st.subheader('Définition')
 definition = formater_definition(ligne.get('Définition', ''))
-afficher_texte(definition or 'Définition non disponible.')
+afficher_rubrique('Définition', definition or 'Définition non disponible.', grand=True, espace=False)
 parties = [str(ligne['Mot']), 'Définition. ' + definition]
 for champ in ['Exemples', 'Synonymes', 'Antonymes', 'Confondus']:
     if ligne.get(champ):
-        st.markdown(f'**{champ} :**')
         texte = formater_texte(ligne[champ])
-        afficher_texte(texte)
+        afficher_rubrique(f'{champ} :', texte)
         parties.append(champ + '. ' + texte)
 texte_audio = '. '.join(parties)
 identite = (joueur,int(idx),voice_label,texte_audio)
