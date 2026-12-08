@@ -21,7 +21,7 @@ from openpyxl import load_workbook
 from filelock import FileLock
 
 st.set_page_config(page_title='Mon dictionnaire', page_icon='📖', layout='wide')
-FICHIER = Path(__file__).resolve().parent / 'dictionnaire_2.xlsx'
+FICHIER = Path(__file__).resolve().parent / 'dictionnaire_3.xlsx'
 JOUEURS = ['Marlène', 'Marie-Line', 'Martin', 'Florence', 'Laura']
 VOICES = {
     'Vivienne (femme)': ('fr-FR-VivienneMultilingualNeural', '+0%', '+0Hz'),
@@ -79,7 +79,7 @@ def configuration():
         return None
     repo = st.secrets.get('GITHUB_REPO', 'mdlvgn/dictionnaire')
     branche = st.secrets.get('GITHUB_BRANCH', 'main')
-    fichier = st.secrets.get('GITHUB_FILE', 'dictionnaire_2.xlsx')
+    fichier = st.secrets.get('GITHUB_FILE', 'dictionnaire_3.xlsx')
     url = f'https://api.github.com/repos/{repo}/contents/{quote(fichier, safe="/")}'
     return url, branche, {'Authorization': f'Bearer {token}', 'Accept': 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28'}
 
