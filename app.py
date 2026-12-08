@@ -296,7 +296,7 @@ try:
 except Exception as e:
     st.error(f'Impossible de lire ou mettre à jour Excel : {e}'); st.stop()
 
-CHAMPS_EDITEUR = ['Mot', 'Catégorie', 'Définition', 'Exemples', 'Synonymes', 'Antonymes', 'Confondus']
+CHAMPS_EDITEUR = ['Mot', 'Catégorie', 'Définition', 'Exemples', 'Synonymes', 'Antonymes', 'Confondus', 'Mot_ES', 'Mot_EN']
 
 def editeur_autorise():
     try:
@@ -343,7 +343,7 @@ def enregistrer_edition(idx, anciens, valeurs):
             if idx is not None and valeur != anciens.get(champ, ''):
                 for langue in ('ES', 'EN'):
                     titre = f'{champ}_{langue}'
-                    if titre in cols:
+                    if titre in cols and titre not in valeurs:
                         ws.cell(r, cols[titre]).value = None
             if champ not in cols:
                 cols[champ] = ws.max_column + 1
@@ -370,8 +370,12 @@ def formulaire_editeur(idx=None, ligne=None):
         with st.form('edition_' + cle):
             valeurs = {}
             for champ in CHAMPS_EDITEUR:
-                widget = st.text_input if champ in ('Mot', 'Catégorie') else st.text_area
-                valeurs[champ] = widget(champ, value=anciens[champ] if champ in ('Mot', 'Catégorie') else (formater_definition(anciens[champ]) if champ == 'Définition' else formater_texte(anciens[champ])), key=f'edit_{cle}_{champ}')
+                if champ == 'Mot_ES':
+                    st.markdown('**Traductions**')
+                titre = {'Mot_ES': '🇪🇸 Español', 'Mot_EN': '🇬🇧 English'}.get(champ, champ)
+                court = champ in ('Mot', 'Catégorie', 'Mot_ES', 'Mot_EN')
+                widget = st.text_input if court else st.text_area
+                valeurs[champ] = widget(titre, value=anciens[champ] if court else (formater_definition(anciens[champ]) if champ == 'Définition' else formater_texte(anciens[champ])), key=f'edit_{cle}_{champ}')
             soumis = st.form_submit_button('💾 Enregistrer dans Excel')
         if soumis:
             if st.session_state.get('sauvegardes'):
