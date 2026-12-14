@@ -304,7 +304,7 @@ try:
 except Exception as e:
     st.error(f'Impossible de lire ou mettre à jour Excel : {e}'); st.stop()
 
-CHAMPS_EDITEUR = ['Mot', 'Catégorie', 'Définition', 'Exemples', 'Synonymes', 'Antonymes', 'Confondus', 'Mot_ES', 'Mot_EN']
+CHAMPS_EDITEUR = ['Mot', 'Catégorie', 'Définition', 'Exemples', 'Synonymes', 'Antonymes', 'Mot_ES', 'Mot_EN']
 
 def editeur_autorise():
     try:
@@ -316,8 +316,10 @@ def editeur_autorise():
 with st.sidebar.expander('🔒 Mode éditeur'):
     if editeur_autorise():
         st.success('Mode éditeur actif')
+        st.checkbox('➕ Ajouter un mot', key='ajouter_mot')
         if st.button('Se déconnecter'):
             st.session_state.pop('editeur_secret', None)
+            st.session_state.pop('ajouter_mot', None)
             st.rerun()
     else:
         with st.form('connexion_editeur', clear_on_submit=True):
@@ -373,8 +375,8 @@ def formulaire_editeur(idx=None, ligne=None):
     if not editeur_autorise():
         return
     anciens = {c: str(ligne.get(c, '')) if ligne is not None else '' for c in CHAMPS_EDITEUR}
-    cle = 'nouveau' if idx is None else str(idx)
-    with st.expander('➕ Ajouter une entrée' if idx is None else '✏️ Modifier cette entrée'):
+    cle = f"nouveau_{st.session_state.get('numero_ajout', 0)}" if idx is None else str(idx)
+    with st.expander('➕ Ajouter un mot' if idx is None else '✏️ Modifier cette entrée', expanded=idx is None):
         with st.form('edition_' + cle):
             valeurs = {}
             for champ in CHAMPS_EDITEUR:
@@ -394,7 +396,9 @@ def formulaire_editeur(idx=None, ligne=None):
                 enregistrer_edition(idx, anciens, valeurs)
                 st.session_state.pop('df_jeu', None)
                 st.session_state.pop('audio', None)
-                st.session_state.message = 'Modification enregistrée dans Excel.'
+                if idx is None:
+                    st.session_state.numero_ajout = st.session_state.get('numero_ajout', 0) + 1
+                st.session_state.message = 'Mot ajouté dans Excel.' if idx is None else 'Modification enregistrée dans Excel.'
                 st.rerun()
             except Exception as e:
                 st.error(f'Enregistrement impossible : {e}')
@@ -473,7 +477,8 @@ def afficher_historique():
         info.caption(f'Page {numero + 1} / {pages} — {total} mots étudiés')
         suivant.button('Page suivante →', key=f'hist_suiv_{joueur}', disabled=numero >= pages - 1, on_click=changer_page, args=(1,), use_container_width=True)
 
-formulaire_editeur()
+if editeur_autorise() and st.session_state.get('ajouter_mot'):
+    formulaire_editeur()
 def activer_recherche(cle_autre):
     st.session_state[cle_autre] = ''
 
@@ -535,7 +540,7 @@ st.caption(ligne.get('Catégorie',''))
 definition = formater_definition(ligne.get('Définition', ''))
 afficher_rubrique('Définition', definition or 'Définition non disponible.', grand=True, espace=False)
 parties = [str(ligne['Mot']), 'Définition. ' + definition]
-for champ in ['Exemples', 'Synonymes', 'Antonymes', 'Confondus']:
+for champ in ['Exemples', 'Synonymes', 'Antonymes']:
     if ligne.get(champ):
         texte = formater_texte(ligne[champ])
         afficher_rubrique(f'{champ} :', texte)
