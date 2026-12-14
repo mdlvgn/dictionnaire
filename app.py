@@ -243,8 +243,15 @@ def repondre(idx, mot, joueur, statut):
         if titre not in df.columns:
             df[titre] = ''
         df.at[idx, titre] = texte
-    st.session_state.recherche = ''
-    st.session_state.recherche_avancee = ''
+    # Conserver la recherche et avancer au résultat suivant.
+    navigation = st.session_state.get('navigation_recherche')
+    if navigation:
+        cle, indices = navigation
+        if idx in indices:
+            position = indices.index(idx)
+            suivants = indices[position + 1:] + indices[:position]
+            non_etudies = [i for i in suivants if not any(str(df.at[i, c]).strip().lower() in {'✓','✔','x','oui','true','1','1.0'} for c in (a,b))]
+            st.session_state[cle] = non_etudies[0] if non_etudies else (suivants[0] if suivants else idx)
     st.session_state.courant = None
     st.session_state.pop('audio', None)
     st.session_state[f'historique_page_{joueur}'] = 0
@@ -470,13 +477,16 @@ formulaire_editeur()
 def activer_recherche(cle_autre):
     st.session_state[cle_autre] = ''
 
-q = normaliser(st.text_input('🔍 Rechercher un mot', key='recherche',
-    placeholder='Ex. pèlerinage', on_change=activer_recherche,
-    args=('recherche_avancee',)))
-qa = normaliser(st.text_input('🔎 Recherche avancée dans le dictionnaire',
-    key='recherche_avancee', placeholder='Ex. anc. fr, Suisse, Belgique, Canada',
-    on_change=activer_recherche, args=('recherche',)))
-st.caption('Recherche dans : Mot, Définition, Exemples et Synonymes.')
+col_mot, col_avancee = st.columns([1, 1.3])
+with col_mot:
+    q = normaliser(st.text_input('🔍 Rechercher un mot', key='recherche',
+        placeholder='Ex. pèlerinage', on_change=activer_recherche,
+        args=('recherche_avancee',)))
+with col_avancee:
+    qa = normaliser(st.text_input('🔎 Recherche avancée dans le dictionnaire',
+        key='recherche_avancee', placeholder='Ex. anc. fr, Suisse, Belgique, Canada',
+        on_change=activer_recherche, args=('recherche',)))
+st.session_state.navigation_recherche = None
 if qa:
     champs = ['Mot', 'Définition', 'Exemples', 'Synonymes']
     masque = pd.Series(False, index=df.index)
@@ -490,6 +500,7 @@ if qa:
     idx = st.selectbox('Résultats de la recherche avancée', resultats.index.tolist(),
         format_func=lambda i: f"{df.at[i,'Mot']} — {df.loc[i].get('Catégorie','')}",
         key=f'resultat_avance_{qa}')
+    st.session_state.navigation_recherche = (f'resultat_avance_{qa}', resultats.index.tolist())
 elif q:
     exact = df['_norm'].eq(q)
     debut = df['_norm'].str.startswith(q)
@@ -498,6 +509,7 @@ elif q:
     if resultats.empty:
         st.warning('Mot introuvable.'); afficher_historique(); st.stop()
     idx = st.selectbox('Résultats',resultats.index.tolist(),format_func=lambda i: f"{df.at[i,'Mot']} — {df.loc[i].get('Catégorie','')}",key=f'resultat_{q}')
+    st.session_state.navigation_recherche = (f'resultat_{q}', resultats.index.tolist())
 else:
     restants = df.index[~vus].tolist()
     if not restants:
@@ -506,15 +518,20 @@ else:
         st.session_state.courant = random.choice(restants)
     idx = st.session_state.courant
 ligne = df.loc[idx]
-titre, voix, son = st.columns([3,3,1])
-with titre:
-    st.header(ligne['Mot'])
-    st.caption(ligne.get('Catégorie',''))
-with voix:
-    voice_label = st.selectbox('Voix',list(VOICES),key='voice_select')
-with son:
-    st.write('')
-    lire = st.button('🔊 Écouter',key=f'lire_{idx}')
+voice_label = st.sidebar.selectbox('Voix', list(VOICES), key='voice_select')
+# Colonnes compactes pour rapprocher le bouton du titre.
+st.markdown("""<style>
+.st-key-entete_mot [data-testid="stHorizontalBlock"] {align-items:center; gap: 18px;}
+.st-key-entete_mot [data-testid="stColumn"] {flex: 0 1 auto !important; width: auto !important; min-width: 0 !important;}
+.st-key-entete_mot [data-testid="stColumn"]:last-child {flex-shrink: 0 !important;}
+</style>""", unsafe_allow_html=True)
+with st.container(key='entete_mot'):
+    titre, son = st.columns([3, 1])
+    with titre:
+        st.header(ligne['Mot'])
+    with son:
+        lire = st.button('🔊 Écouter', key=f'lire_{idx}')
+st.caption(ligne.get('Catégorie',''))
 definition = formater_definition(ligne.get('Définition', ''))
 afficher_rubrique('Définition', definition or 'Définition non disponible.', grand=True, espace=False)
 parties = [str(ligne['Mot']), 'Définition. ' + definition]
