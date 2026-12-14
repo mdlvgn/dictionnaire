@@ -243,15 +243,15 @@ def repondre(idx, mot, joueur, statut):
         if titre not in df.columns:
             df[titre] = ''
         df.at[idx, titre] = texte
-    # Conserver la recherche et avancer au résultat suivant.
+    # Conserver la recherche et tirer un autre résultat au hasard.
     navigation = st.session_state.get('navigation_recherche')
     if navigation:
         cle, indices = navigation
         if idx in indices:
-            position = indices.index(idx)
-            suivants = indices[position + 1:] + indices[:position]
+            suivants = [i for i in indices if i != idx]
             non_etudies = [i for i in suivants if not any(str(df.at[i, c]).strip().lower() in {'✓','✔','x','oui','true','1','1.0'} for c in (a,b))]
-            st.session_state[cle] = non_etudies[0] if non_etudies else (suivants[0] if suivants else idx)
+            candidats = non_etudies or suivants
+            st.session_state[cle] = random.choice(candidats) if candidats else idx
     st.session_state.courant = None
     st.session_state.pop('audio', None)
     st.session_state[f'historique_page_{joueur}'] = 0
@@ -505,7 +505,7 @@ elif q:
     exact = df['_norm'].eq(q)
     debut = df['_norm'].str.startswith(q)
     contient = df['_norm'].str.contains(q,regex=False)
-    resultats = pd.concat([df[exact],df[debut & ~exact],df[contient & ~debut]]).head(100)
+    resultats = pd.concat([df[exact],df[debut & ~exact],df[contient & ~debut]])
     if resultats.empty:
         st.warning('Mot introuvable.'); afficher_historique(); st.stop()
     idx = st.selectbox('Résultats',resultats.index.tolist(),format_func=lambda i: f"{df.at[i,'Mot']} — {df.loc[i].get('Catégorie','')}",key=f'resultat_{q}')
