@@ -244,6 +244,7 @@ def repondre(idx, mot, joueur, statut):
             df[titre] = ''
         df.at[idx, titre] = texte
     st.session_state.recherche = ''
+    st.session_state.recherche_avancee = ''
     st.session_state.courant = None
     st.session_state.pop('audio', None)
     st.session_state[f'historique_page_{joueur}'] = 0
@@ -401,6 +402,7 @@ vus = savais | appris
 if st.session_state.get('joueur') != joueur:
     st.session_state.joueur = joueur
     st.session_state.recherche = ''
+    st.session_state.recherche_avancee = ''
     st.session_state.courant = None
     st.session_state.pop('audio',None)
 st.title(f'📖 Mon dictionnaire — {joueur}')
@@ -465,8 +467,30 @@ def afficher_historique():
         suivant.button('Page suivante →', key=f'hist_suiv_{joueur}', disabled=numero >= pages - 1, on_click=changer_page, args=(1,), use_container_width=True)
 
 formulaire_editeur()
-q = normaliser(st.text_input('🔍 Rechercher un mot',key='recherche',placeholder='Ex. pèlerinage'))
-if q:
+def activer_recherche(cle_autre):
+    st.session_state[cle_autre] = ''
+
+q = normaliser(st.text_input('🔍 Rechercher un mot', key='recherche',
+    placeholder='Ex. pèlerinage', on_change=activer_recherche,
+    args=('recherche_avancee',)))
+qa = normaliser(st.text_input('🔎 Recherche avancée dans le dictionnaire',
+    key='recherche_avancee', placeholder='Ex. anc. fr, Suisse, Belgique, Canada',
+    on_change=activer_recherche, args=('recherche',)))
+st.caption('Recherche dans : Mot, Définition, Exemples et Synonymes.')
+if qa:
+    champs = ['Mot', 'Définition', 'Exemples', 'Synonymes']
+    masque = pd.Series(False, index=df.index)
+    for champ in champs:
+        if champ in df.columns:
+            masque |= df[champ].map(normaliser).str.contains(qa, regex=False)
+    resultats = df.loc[masque].sort_values('_norm', kind='stable')
+    st.caption(f'{len(resultats)} résultat(s)')
+    if resultats.empty:
+        st.warning('Aucun résultat trouvé.'); afficher_historique(); st.stop()
+    idx = st.selectbox('Résultats de la recherche avancée', resultats.index.tolist(),
+        format_func=lambda i: f"{df.at[i,'Mot']} — {df.loc[i].get('Catégorie','')}",
+        key=f'resultat_avance_{qa}')
+elif q:
     exact = df['_norm'].eq(q)
     debut = df['_norm'].str.startswith(q)
     contient = df['_norm'].str.contains(q,regex=False)
